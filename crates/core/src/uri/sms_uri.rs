@@ -1,5 +1,7 @@
 //! `sms:` links (RFC 5724) and their `smsto:`, `mms:` and `mmsto:` spellings.
 
+use std::borrow::Cow;
+
 use percent_encoding::percent_decode_str;
 
 use crate::{
@@ -65,7 +67,8 @@ impl SmsLink {
             .or(inline_body)
             .map(decode)
             .transpose()?
-            .filter(|body| !body.is_empty());
+            .filter(|body| !body.is_empty())
+            .map(Cow::into_owned);
         if body
             .as_ref()
             .is_some_and(|body| body.len() > MAX_TEXT_BYTES)
@@ -81,15 +84,14 @@ impl SmsLink {
 /// One recipient without its `;parameters` and visual separators; `None` when empty.
 fn recipient(raw: &str) -> Result<Option<String>, UriError> {
     let decoded = decode(raw)?;
-    let address = decoded.split(';').next().unwrap_or_default();
+    let address = decoded.trim().split(';').next().unwrap_or_default();
     let address = strip_visual_separators(address);
     Ok((!address.is_empty()).then(|| address.into_owned()))
 }
 
-fn decode(raw: &str) -> Result<String, UriError> {
+fn decode(raw: &str) -> Result<Cow<'_, str>, UriError> {
     percent_decode_str(raw)
         .decode_utf8()
-        .map(|decoded| decoded.trim().to_owned())
         .map_err(|_| UriError::NotUtf8)
 }
 
@@ -110,6 +112,17 @@ mod tests {
                 body: Some("hi there".into()),
             }
         );
+    }
+
+    #[test]
+    fn escaped_whitespace_is_part_of_the_draft_text() -> Result<(), UriError> {
+        let draft = SmsLink::parse("sms:%20+15550100%20?body=%20%20Hi%2B%26%0A")?;
+        assert_eq!(draft.recipients, ["+15550100"]);
+        assert_eq!(draft.body.as_deref(), Some("  Hi+&\n"));
+        let inline = SmsLink::parse("smsto:+15550100:%0Ahello%20")?;
+        assert_eq!(inline.body.as_deref(), Some("\nhello "));
+        assert_eq!(SmsLink::parse("sms:?body=")?.body, None);
+        Ok(())
     }
 
     #[test]
